@@ -4,6 +4,7 @@ import os
 import re
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
+from telegram.error import ChatMigrated
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -365,9 +366,20 @@ async def send_to_admin(context: ContextTypes.DEFAULT_TYPE, message: str) -> boo
     if not ADMIN_ID:
         logger.error("ADMIN_ID не налаштований; заявку не переслано")
         return False
+    global ADMIN_ID
     try:
         await context.bot.send_message(chat_id=ADMIN_ID, text=message)
         return True
+    except ChatMigrated as exc:
+        # Telegram upgrades groups to supergroups and supplies the replacement ID.
+        ADMIN_ID = exc.new_chat_id
+        logger.warning("ADMIN_ID автоматично оновлено після міграції групи: %s", ADMIN_ID)
+        try:
+            await context.bot.send_message(chat_id=ADMIN_ID, text=message)
+            return True
+        except Exception:
+            logger.exception("Не вдалося надіслати заявку до нової групи адміністратора")
+            return False
     except Exception:
         logger.exception("Не вдалося надіслати заявку адміністратору")
         return False
@@ -386,6 +398,7 @@ async def send_to_masters(context: ContextTypes.DEFAULT_TYPE, message: str) -> b
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("🙋 Взяти замовлення", callback_data="job:take")]
     ])
+    global MASTERS_CHAT_ID
     try:
         await context.bot.send_message(
             chat_id=MASTERS_CHAT_ID,
@@ -393,6 +406,19 @@ async def send_to_masters(context: ContextTypes.DEFAULT_TYPE, message: str) -> b
             reply_markup=keyboard,
         )
         return True
+    except ChatMigrated as exc:
+        MASTERS_CHAT_ID = exc.new_chat_id
+        logger.warning("MASTERS_CHAT_ID автоматично оновлено після міграції групи: %s", MASTERS_CHAT_ID)
+        try:
+            await context.bot.send_message(
+                chat_id=MASTERS_CHAT_ID,
+                text=master_message,
+                reply_markup=keyboard,
+            )
+            return True
+        except Exception:
+            logger.exception("Не вдалося опублікувати заявку в новій групі майстрів")
+            return False
     except Exception:
         logger.exception("Не вдалося опублікувати заявку в групі майстрів")
         return False
@@ -495,7 +521,11 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(
+    # Some Telegram updates (for example, edited messages) have no update.message.
+    message = update.effective_message
+    if message is None:
+        return
+    await message.reply_text(
         "Оберіть напрям у меню або напишіть своїми словами, що вам потрібно. "
         "Для скасування заявки введіть /cancel.",
         reply_markup=KEYBOARD,
