@@ -156,6 +156,29 @@ def category_from_button(text: str) -> str:
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
+    payload = context.args[0].lower() if context.args else ""
+    start_routes = {
+        "plumbing": (
+            "Сантехніка",
+            "Що саме потрібно підібрати: змішувач, кран, труби, насос, фільтр чи інше обладнання?",
+        ),
+        "electric": (
+            "Електрика",
+            "Що вас цікавить: освітлення, розетки, вимикачі, кабель, автоматика чи електромонтажні роботи?",
+        ),
+        "appliances": (
+            "Побутова техніка",
+            "Яка техніка потрібна: пральна машина, холодильник, плита, посудомийна машина чи інше?",
+        ),
+    }
+    if payload in start_routes:
+        category, prompt = start_routes[payload]
+        context.user_data["category"] = category
+        await update.message.reply_text(
+            f"Ви обрали напрям «{category}».\n\n{prompt}",
+            reply_markup=KEYBOARD,
+        )
+        return DETAILS
     await update.message.reply_text(WELCOME, reply_markup=KEYBOARD)
     return ConversationHandler.END
 
