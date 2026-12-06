@@ -1,10 +1,12 @@
+import asyncio
 import logging
 import os
 import re
 
-from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     ConversationHandler,
@@ -23,6 +25,9 @@ logger = logging.getLogger(__name__)
 BOT_TOKEN = "".join(os.getenv("BOT_TOKEN", "").split())
 ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
 ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.lstrip("-").isdigit() else None
+MASTERS_CHAT_ID_RAW = os.getenv("MASTERS_CHAT_ID", "").strip()
+MASTERS_CHAT_ID = int(MASTERS_CHAT_ID_RAW) if MASTERS_CHAT_ID_RAW.lstrip("-").isdigit() else None
+MASTER_JOB_LOCK = asyncio.Lock()
 PORT = int(os.getenv("PORT", "10000"))
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 
@@ -203,6 +208,8 @@ async def begin_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def get_details(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message.text.strip() in MENU_BUTTONS:
+        return await menu_action(update, context)
     details = update.message.text.strip()
     context.user_data["details"] = details
     # A specific description may identify the category more accurately than a generic menu choice.
@@ -221,6 +228,8 @@ async def get_details(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
 
 
 async def get_product(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message.text.strip() in MENU_BUTTONS:
+        return await menu_action(update, context)
     product = update.message.text.strip()
     context.user_data["product"] = "" if product.lower() in (
         "не потрібен", "ні", "немає", "не треба", "без товару"
@@ -232,12 +241,16 @@ async def get_product(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
 
 
 async def get_address(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message.text.strip() in MENU_BUTTONS:
+        return await menu_action(update, context)
     context.user_data["address"] = update.message.text.strip()
     await update.message.reply_text("Вкажіть контактний номер телефону для зв'язку:")
     return PHONE
 
 
 async def get_phone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message.text.strip() in MENU_BUTTONS:
+        return await menu_action(update, context)
     phone = update.message.text.strip()
     digits = re.sub(r"\D", "", phone)
     if len(digits) < 9 or len(digits) > 15:
@@ -251,6 +264,8 @@ async def get_phone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message.text.strip() in MENU_BUTTONS:
+        return await menu_action(update, context)
     name = update.message.text.strip()
     if len(name) < 2:
         await update.message.reply_text("Будь ласка, введіть ім'я повністю.")
@@ -288,7 +303,14 @@ async def confirm_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         f"Telegram ID: {user_id}"
     )
     delivered = await send_to_admin(context, request_text)
+    sent_to_masters = await send_to_masters(context, request_text)
     if delivered:
+        if not sent_to_masters:
+            await send_to_admin(
+                context,
+                "⚠️ УВАГА: заявку прийнято в клієнтську групу, але не вдалося опублікувати її в групі майстрів. "
+                "Перевірте MASTERS_CHAT_ID та права бота в групі майстрів."
+            )
         await update.message.reply_text(
             "✅ Дякуємо! Вашу заявку передано MAXIMUM+. "
             "Менеджер уточнить ціну, наявність товару та деталі замовлення й зв'яжеться з вами.",
@@ -327,6 +349,94 @@ async def send_to_admin(context: ContextTypes.DEFAULT_TYPE, message: str) -> boo
     except Exception:
         logger.exception("Не вдалося надіслати заявку адміністратору")
         return False
+
+
+async def send_to_masters(context: ContextTypes.DEFAULT_TYPE, message: str) -> bool:
+    """Publish a new work request to the masters group with a one-person claim button."""
+    if not MASTERS_CHAT_ID:
+        logger.error("MASTERS_CHAT_ID не налаштований; заявку не опубліковано для майстрів")
+        return False
+    master_message = (
+        "🛠 НОВЕ ЗАВДАННЯ ДЛЯ МАЙСТРІВ MAXIMUM+\n\n"
+        + message
+        + "\n\nСтатус: 🟢 Вільне замовлення"
+    )
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🙋 Взяти замовлення", callback_data="job:take")]
+    ])
+    try:
+        await context.bot.send_message(
+            chat_id=MASTERS_CHAT_ID,
+            text=master_message,
+            reply_markup=keyboard,
+        )
+        return True
+    except Exception:
+        logger.exception("Не вдалося опублікувати заявку в групі майстрів")
+        return False
+
+
+async def master_job_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Let one master claim a job, then update its status from the same group message."""
+    query = update.callback_query
+    if not query:
+        return
+    if not query.message or not MASTERS_CHAT_ID or query.message.chat.id != MASTERS_CHAT_ID:
+        await query.answer("Ця кнопка працює лише в групі майстрів.", show_alert=True)
+        return
+
+    user = query.from_user
+    async with MASTER_JOB_LOCK:
+        current = query.message.text or ""
+        if query.data == "job:take":
+            if "Статус: 🟢 Вільне замовлення" not in current:
+                await query.answer("Це замовлення вже забрав інший майстер.", show_alert=True)
+                return
+            updated = current.replace(
+                "Статус: 🟢 Вільне замовлення",
+                "Статус: 🟡 Закріплено за майстром",
+            )
+            updated += f"\nМайстер: {user.full_name}\nМайстер ID: {user.id}"
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔧 Почати роботу", callback_data="job:progress")]
+            ])
+            await query.message.edit_text(updated, reply_markup=keyboard)
+            await query.answer("Замовлення закріплено за вами!")
+            return
+
+        match = re.search(r"Майстер ID: (\d+)", current)
+        if not match or int(match.group(1)) != user.id:
+            await query.answer("Змінювати статус може лише майстер, який забрав це замовлення.", show_alert=True)
+            return
+
+        if query.data == "job:progress":
+            if "Статус: 🟡 Закріплено за майстром" not in current:
+                await query.answer("Це замовлення вже змінило статус.", show_alert=True)
+                return
+            updated = current.replace(
+                "Статус: 🟡 Закріплено за майстром",
+                "Статус: 🔵 В роботі",
+            )
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ Завершити роботу", callback_data="job:done")]
+            ])
+            await query.message.edit_text(updated, reply_markup=keyboard)
+            await query.answer("Статус змінено: робота в процесі.")
+            return
+
+        if query.data == "job:done":
+            if "Статус: 🔵 В роботі" not in current:
+                await query.answer("Спочатку позначте замовлення як «В роботі».", show_alert=True)
+                return
+            updated = current.replace(
+                "Статус: 🔵 В роботі",
+                "Статус: ✅ Виконано",
+            )
+            await query.message.edit_text(updated, reply_markup=None)
+            await query.answer("Дякуємо! Замовлення позначено як виконане.")
+            return
+
+        await query.answer("Невідома дія.", show_alert=True)
 
 
 async def manager_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -451,6 +561,7 @@ def main() -> None:
     app.add_handler(conversation)
     app.add_error_handler(error_handler)
     app.add_handler(CommandHandler("testalert", test_alert))
+    app.add_handler(CallbackQueryHandler(master_job_action, pattern=r"^job:(take|progress|done)$"))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, help_command))
 
