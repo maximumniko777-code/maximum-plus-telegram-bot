@@ -35,7 +35,7 @@ WEBHOOK_PATH = BOT_TOKEN.replace(":", "_")
 WEBHOOK_SECRET = BOT_TOKEN.split(":", 1)[-1]
 
 # One conversation handler owns the entire customer journey.
-DETAILS, PRODUCT, ADDRESS, PHONE, NAME, CONFIRM = range(6)
+DETAILS, PRODUCT, PREFERENCES, ADDRESS, PHONE, NAME, CONFIRM = range(7)
 
 MENU = [
     ["👷 Послуги", "🔧 Сантехніка"],
@@ -232,7 +232,20 @@ async def get_product(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         "не потрібен", "ні", "немає", "не треба", "без товару"
     ) else product
     await update.message.reply_text(
-        "Дякуємо! Тепер вкажіть адресу, де потрібно виконати роботу або доставити товар:"
+        "Щоб підібрати найкраще рішення, напишіть ваші побажання: бажаний рівень якості (бюджетний, оптимальний або преміум), "
+        "орієнтовний бюджет і коли потрібно виконати роботу чи отримати товар. "
+        "Якщо поки не визначилися — напишіть «Порадьте варіанти»."
+    )
+    return PREFERENCES
+
+
+async def get_preferences(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message.text.strip() in MENU_BUTTONS:
+        return await menu_action(update, context)
+    context.user_data["preferences"] = update.message.text.strip()
+    await update.message.reply_text(
+        "Дякуємо! Тепер вкажіть адресу, де потрібно виконати роботу або доставити товар. "
+        "Якщо адреса поки невідома, напишіть «Уточню пізніше»."
     )
     return ADDRESS
 
@@ -272,7 +285,8 @@ async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         "Перевірте, будь ласка, вашу заявку:\n\n"
         f"Напрям: {context.user_data.get('category', 'Не визначено')}\n"
         f"Що потрібно: {context.user_data.get('details', 'Не вказано')}\n"
-        f"Потрібний товар: {context.user_data.get('product') or 'Не потрібен / не вказано'}\n"
+        f"Товар / матеріали / обладнання: {context.user_data.get('product') or 'Не потрібен / не вказано'}\n"
+        f"Побажання щодо якості, бюджету та строків: {context.user_data.get('preferences', 'Не вказано')}\n"
         f"Адреса: {context.user_data.get('address')}\n"
         f"Телефон: {context.user_data.get('phone')}\n"
         f"Ім'я: {context.user_data.get('name')}\n\n"
@@ -291,7 +305,8 @@ async def confirm_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         "🆕 НОВА ЗАЯВКА MAXIMUM+\n\n"
         f"Напрям: {context.user_data.get('category', 'Не визначено')}\n"
         f"Запит клієнта: {context.user_data.get('details', 'Не вказано')}\n"
-        f"Потрібний товар: {context.user_data.get('product') or 'Не потрібен / не вказано'}\n"
+        f"Товар / матеріали / обладнання: {context.user_data.get('product') or 'Не потрібен / не вказано'}\n"
+        f"Побажання щодо якості, бюджету та строків: {context.user_data.get('preferences', 'Не вказано')}\n"
         f"Адреса: {context.user_data.get('address', 'Не вказано')}\n"
         f"Телефон: {context.user_data.get('phone', 'Не вказано')}\n"
         f"Ім'я: {context.user_data.get('name', 'Не вказано')}\n"
@@ -300,7 +315,16 @@ async def confirm_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         f"Telegram ID: {user_id}"
     )
     delivered = await send_to_admin(context, request_text)
-    sent_to_masters = await send_to_masters(context, request_text)
+    work_words = (
+        "ремонт", "монтаж", "встанов", "підключ", "замін", "полагод",
+        "прочист", "усун", "налагод", "обслугов", "демонтаж", "майстер",
+        "протіка", "не працює", "зламав", "зламал", "заміна",
+    )
+    is_work_request = (
+        context.user_data.get("category") == "Послуги"
+        or any(word in context.user_data.get("details", "").lower() for word in work_words)
+    )
+    sent_to_masters = await send_to_masters(context, request_text) if is_work_request else True
     if delivered:
         if not sent_to_masters:
             await send_to_admin(
@@ -330,6 +354,7 @@ async def edit_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     )
     context.user_data.pop("details", None)
     context.user_data.pop("product", None)
+    context.user_data.pop("preferences", None)
     context.user_data.pop("address", None)
     context.user_data.pop("phone", None)
     context.user_data.pop("name", None)
@@ -529,6 +554,9 @@ def main() -> None:
             ],
             PRODUCT: [
                 MessageHandler(TEXT_INPUT, get_product),
+            ],
+            PREFERENCES: [
+                MessageHandler(TEXT_INPUT, get_preferences),
             ],
             ADDRESS: [
                 MessageHandler(TEXT_INPUT, get_address),
