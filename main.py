@@ -38,8 +38,8 @@ KEYBOARD = ReplyKeyboardMarkup(MENU, resize_keyboard=True)
 NAME, PHONE, CATEGORY, DETAILS = range(4)
 
 WELCOME = (
-    "Вітаємо у MAXIMUM+! 💙💛\\n"
-    "Товари для дому та послуги: сантехніка, електрика й побутова техніка.\\n"
+    "Вітаємо у MAXIMUM+! 💙💛\n"
+    "Товари для дому та послуги: сантехніка, електрика й побутова техніка.\n"
     "Оберіть потрібний розділ у меню."
 )
 ADDRESS = "📍 м. Миколаїв, вул. Кузнечна, 192 а/2"
@@ -63,7 +63,7 @@ async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         "🏠 Побутова техніка": "🏠 Побутова техніка: допоможемо підібрати потрібний товар. Наявність уточнюється під час замовлення.",
         "🚚 Доставка": DELIVERY,
         "📍 Наша адреса": ADDRESS,
-        "📞 Контакти": f"📞 Напишіть нам через «🛒 Зробити замовлення» — ми отримаємо ваш запит.\\n{ADDRESS}",
+        "📞 Контакти": f"📞 Напишіть нам через «🛒 Зробити замовлення» — ми отримаємо ваш запит.\n{ADDRESS}",
     }
     await update.message.reply_text(answers.get(text, "Оберіть розділ у меню."), reply_markup=KEYBOARD)
 
@@ -97,11 +97,11 @@ async def get_details(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     user = update.effective_user
     username = f"@{user.username}" if user and user.username else "не вказано"
     order_text = (
-        "🆕 НОВЕ ЗАМОВЛЕННЯ MAXIMUM+\\n"
-        f"Ім’я: {context.user_data.get('name')}\\n"
-        f"Телефон: {context.user_data.get('phone')}\\n"
-        f"Напрям: {context.user_data.get('category')}\\n"
-        f"Деталі: {context.user_data.get('details')}\\n"
+        "🆕 НОВЕ ЗАМОВЛЕННЯ MAXIMUM+\n"
+        f"Ім’я: {context.user_data.get('name')}\n"
+        f"Телефон: {context.user_data.get('phone')}\n"
+        f"Напрям: {context.user_data.get('category')}\n"
+        f"Деталі: {context.user_data.get('details')}\n"
         f"Telegram: {username}"
     )
     if ADMIN_ID:
