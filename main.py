@@ -16,11 +16,11 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     level=logging.INFO,
 )
-# httpx logs full Telegram API URLs, which contain the bot token.
+# Never log Telegram API URLs: they contain the bot token.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+BOT_TOKEN = "".join(os.getenv("BOT_TOKEN", "").split())
 ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
 ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.lstrip("-").isdigit() else None
 PORT = int(os.getenv("PORT", "10000"))
@@ -29,106 +29,236 @@ RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 WEBHOOK_PATH = BOT_TOKEN.replace(":", "_")
 WEBHOOK_SECRET = BOT_TOKEN.split(":", 1)[-1]
 
+# One conversation handler owns the entire customer journey.
+DETAILS, PRODUCT, ADDRESS, PHONE, NAME, CONFIRM = range(6)
+
 MENU = [
     ["👷 Послуги", "🔧 Сантехніка"],
     ["⚡ Електрика", "🏠 Побутова техніка"],
-    ["🚚 Доставка", "🛒 Зробити замовлення"],
-    ["📍 Наша адреса", "📞 Контакти"],
+    ["🚚 Доставка", "🛒 Замовити товар або послугу"],
+    ["📍 Наша адреса", "🧑‍💼 Менеджер"],
 ]
 KEYBOARD = ReplyKeyboardMarkup(MENU, resize_keyboard=True)
-
-NAME, PHONE, CATEGORY, DETAILS = range(4)
-REQUEST_DETAILS, REQUEST_ADDRESS, REQUEST_PHONE, REQUEST_NAME = range(4, 8)
+CONFIRM_KEYBOARD = ReplyKeyboardMarkup(
+    [["✅ Підтвердити заявку", "✏️ Змінити"], ["❌ Скасувати"]],
+    resize_keyboard=True,
+)
 
 WELCOME = (
-    "Вітаємо у MAXIMUM+! 💙💛\n"
-    "Товари для дому та послуги: сантехніка, електрика й побутова техніка.\n"
-    "Оберіть потрібний розділ у меню або просто напишіть, що вам потрібно."
+    "MAXIMUM+ 💙💛 — товари та послуги для вашого дому\n\n"
+    "Вітаємо! Раді допомогти вам!\n\n"
+    "Оберіть потрібний напрям:\n\n"
+    "🔧 Сантехніка — ремонт і заміна кранів, змішувачів, труб та іншого обладнання.\n"
+    "⚡ Електрика — перевірка електрощитків, автоматів, розеток, вимикачів та електропроводки.\n"
+    "🏠 Побутова техніка — консультації, підбір і допомога з побутовою технікою.\n"
+    "🚚 Доставка — доставка товарів по Миколаєву та Миколаївській області.\n"
+    "🛒 Замовлення — залиште заявку, і наш менеджер зв'яжеться з вами.\n\n"
+    "📍 м. Миколаїв, вул. Кузнечна, 192 а/2\n\n"
+    "Можете натиснути кнопку меню або просто написати, що вам потрібно."
 )
-ADDRESS = "📍 м. Миколаїв, вул. Кузнечна, 192 а/2"
-DELIVERY = "🚚 Доставка по місту Миколаїв та Миколаївській області. Умови й терміни уточнюйте під час замовлення."
 
-SERVICE_BUTTONS = {
-    "👷 Послуги": "Послуги",
-    "🔧 Сантехніка": "Сантехніка",
-    "⚡ Електрика": "Електрика",
-    "🏠 Побутова техніка": "Побутова техніка",
-}
+MENU_BUTTONS = (
+    "👷 Послуги",
+    "🔧 Сантехніка",
+    "⚡ Електрика",
+    "🏠 Побутова техніка",
+    "🚚 Доставка",
+    "🛒 Замовити товар або послугу",
+    "📍 Наша адреса",
+    "🧑‍💼 Менеджер",
+)
+MENU_PATTERN = r"^(?:" + "|".join(re.escape(x) for x in MENU_BUTTONS) + r")$"
+TEXT_INPUT = filters.TEXT & ~filters.COMMAND & ~filters.Regex(MENU_PATTERN)
 
 
 def detect_category(message: str) -> str:
     value = message.lower()
-    if any(word in value for word in ("кран", "змішувач", "труба", "унітаз", "раковин", "сантех", "протіка", "засміч")):
-        return "Сантехніка / сантехнічні роботи"
-    if any(word in value for word in ("розет", "вимикач", "провод", "світл", "електрик", "ламп", "автомат")):
-        return "Електрика / електромонтажні роботи"
-    if any(word in value for word in ("пральн", "холодиль", "плит", "духов", "бойлер", "телевіз", "пилосос", "технік")):
+    if any(word in value for word in (
+        "кран", "змішувач", "труб", "унітаз", "раковин", "сантех",
+        "протіка", "засміч", "сифон", "душ",
+    )):
+        return "Сантехніка"
+    if any(word in value for word in (
+        "розет", "вимикач", "провод", "світл", "електрик", "ламп",
+        "автомат", "щитк", "щит", "електрощит", "пакет",
+    )):
+        return "Електрика"
+    if any(word in value for word in (
+        "пральн", "холодиль", "плит", "духов", "бойлер", "телевіз",
+        "пилосос", "побутов", "посудомийн",
+    )):
         return "Побутова техніка"
+    if any(word in value for word in ("достав", "привез")):
+        return "Доставка"
     return "Послуги / консультація"
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(WELCOME, reply_markup=KEYBOARD)
-
-
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text("Натисніть кнопку меню або просто напишіть, що вам потрібно. Для скасування заявки введіть /cancel.", reply_markup=KEYBOARD)
-
-
-async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    text = update.message.text
-    answers = {
-        "🚚 Доставка": DELIVERY,
-        "📍 Наша адреса": ADDRESS,
-        "📞 Контакти": f"📞 Напишіть, що вам потрібно, і ми оформимо заявку.\n{ADDRESS}",
+def category_from_button(text: str) -> str:
+    mapping = {
+        "👷 Послуги": "Послуги",
+        "🔧 Сантехніка": "Сантехніка",
+        "⚡ Електрика": "Електрика",
+        "🏠 Побутова техніка": "Побутова техніка",
+        "🚚 Доставка": "Доставка",
+        "🛒 Замовити товар або послугу": "Замовлення товару або послуги",
+        "🧑‍💼 Менеджер": "Консультація менеджера",
     }
-    await update.message.reply_text(answers.get(text, "Напишіть своїми словами, яка допомога вам потрібна."), reply_markup=KEYBOARD)
+    return mapping.get(text, "Послуги / консультація")
 
 
-async def order_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
-    await update.message.reply_text("Як до вас звертатися? Введіть ім’я:", reply_markup=ReplyKeyboardRemove())
-    return NAME
+    await update.message.reply_text(WELCOME, reply_markup=KEYBOARD)
+    return ConversationHandler.END
 
 
-async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data["name"] = update.message.text.strip()
-    await update.message.reply_text("Вкажіть номер телефону для зв’язку:")
+async def begin_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    context.user_data.clear()
+    text = update.message.text.strip()
+    context.user_data["category"] = category_from_button(text)
+    context.user_data["manager_requested"] = text == "🧑‍💼 Менеджер"
+
+    if text == "👷 Послуги":
+        prompt = "Яка саме допомога вам потрібна? Опишіть проблему або роботу."
+    elif text == "🧑‍💼 Менеджер":
+        prompt = "Залюбки передамо ваше звернення менеджеру. Напишіть, будь ласка, що вас цікавить."
+    elif text == "🛒 Замовити товар або послугу":
+        prompt = "Напишіть, який товар або яка послуга вам потрібні. Якщо не знаєте назви товару — опишіть, для чого він потрібен."
+    elif text == "🚚 Доставка":
+        prompt = "Що потрібно доставити? Напишіть назву товару або коротко опишіть замовлення."
+    else:
+        prompt = f"Добре! Напишіть, будь ласка, що саме вам потрібно у напрямі «{context.user_data['category']}»."
+
+    await update.message.reply_text(prompt, reply_markup=KEYBOARD)
+    return DETAILS
+
+
+async def begin_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    context.user_data.clear()
+    details = update.message.text.strip()
+    context.user_data["details"] = details
+    context.user_data["category"] = detect_category(details)
+    await update.message.reply_text(
+        f"Зрозумів ваш запит: {context.user_data['category']}.\n"
+        "Уточнімо деталі, щоб підібрати правильний товар або послугу.",
+        reply_markup=KEYBOARD,
+    )
+    await update.message.reply_text(
+        "Чи потрібен вам конкретний товар? Напишіть його назву або опишіть, що потрібно. "
+        "Якщо товар не потрібен, напишіть «Не потрібен».",
+    )
+    return PRODUCT
+
+
+async def get_details(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    details = update.message.text.strip()
+    context.user_data["details"] = details
+    # A specific description may identify the category more accurately than a generic menu choice.
+    detected = detect_category(details)
+    if detected != "Послуги / консультація":
+        context.user_data["category"] = detected
+    await update.message.reply_text(
+        "Чи потрібен вам конкретний товар? Напишіть його назву, модель або опишіть, що потрібно.\n"
+        "Якщо товар не потрібен, напишіть «Не потрібен».",
+    )
+    return PRODUCT
+
+
+async def get_product(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    product = update.message.text.strip()
+    context.user_data["product"] = "" if product.lower() in (
+        "не потрібен", "ні", "немає", "не треба", "без товару"
+    ) else product
+    await update.message.reply_text(
+        "Дякуємо! Тепер вкажіть адресу, де потрібно виконати роботу або доставити товар:"
+    )
+    return ADDRESS
+
+
+async def get_address(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    context.user_data["address"] = update.message.text.strip()
+    await update.message.reply_text("Вкажіть контактний номер телефону для зв'язку:")
     return PHONE
 
 
 async def get_phone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data["phone"] = update.message.text.strip()
-    await update.message.reply_text("Що вас цікавить? Напишіть: сантехніка, електрика, побутова техніка або послуга.")
-    return CATEGORY
+    phone = update.message.text.strip()
+    digits = re.sub(r"\D", "", phone)
+    if len(digits) < 9 or len(digits) > 15:
+        await update.message.reply_text(
+            "Будь ласка, перевірте номер телефону та введіть його ще раз у міжнародному або місцевому форматі."
+        )
+        return PHONE
+    context.user_data["phone"] = phone
+    await update.message.reply_text("Як до вас звертатися? Введіть, будь ласка, ім'я:")
+    return NAME
 
 
-async def get_category(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data["category"] = update.message.text.strip()
-    await update.message.reply_text("Опишіть товар або послугу, кількість та інші побажання:")
-    return DETAILS
+async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    name = update.message.text.strip()
+    if len(name) < 2:
+        await update.message.reply_text("Будь ласка, введіть ім'я повністю.")
+        return NAME
+    context.user_data["name"] = name
+    summary = (
+        "Перевірте, будь ласка, вашу заявку:\n\n"
+        f"Напрям: {context.user_data.get('category', 'Не визначено')}\n"
+        f"Що потрібно: {context.user_data.get('details', 'Не вказано')}\n"
+        f"Потрібний товар: {context.user_data.get('product') or 'Не потрібен / не вказано'}\n"
+        f"Адреса: {context.user_data.get('address')}\n"
+        f"Телефон: {context.user_data.get('phone')}\n"
+        f"Ім'я: {context.user_data.get('name')}\n\n"
+        "Ціну та наявність товару менеджер підтвердить окремо.\n"
+        "Надіслати заявку?"
+    )
+    await update.message.reply_text(summary, reply_markup=CONFIRM_KEYBOARD)
+    return CONFIRM
 
 
-async def get_details(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data["details"] = update.message.text.strip()
+async def confirm_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = update.effective_user
     username = f"@{user.username}" if user and user.username else "не вказано"
-    order_text = (
-        "🆕 НОВЕ ЗАМОВЛЕННЯ MAXIMUM+\n"
-        f"Ім’я: {context.user_data.get('name')}\n"
-        f"Телефон: {context.user_data.get('phone')}\n"
-        f"Напрям: {context.user_data.get('category')}\n"
-        f"Деталі: {context.user_data.get('details')}\n"
-        f"Telegram: {username}"
+    user_id = user.id if user else "невідомо"
+    request_text = (
+        "🆕 НОВА ЗАЯВКА MAXIMUM+\n\n"
+        f"Напрям: {context.user_data.get('category', 'Не визначено')}\n"
+        f"Запит клієнта: {context.user_data.get('details', 'Не вказано')}\n"
+        f"Потрібний товар: {context.user_data.get('product') or 'Не потрібен / не вказано'}\n"
+        f"Адреса: {context.user_data.get('address', 'Не вказано')}\n"
+        f"Телефон: {context.user_data.get('phone', 'Не вказано')}\n"
+        f"Ім'я: {context.user_data.get('name', 'Не вказано')}\n"
+        f"Менеджер: {'потрібен' if context.user_data.get('manager_requested') else 'за стандартним процесом'}\n"
+        f"Telegram: {username}\n"
+        f"Telegram ID: {user_id}"
     )
-    delivered = await send_to_admin(context, order_text)
-    confirmation = (
-        "Дякуємо! Ваше замовлення передано адміністратору. Ми зв’яжемося з вами."
-        if delivered else
-        "Дякуємо! Заявку отримано, але не вдалося передати її адміністратору. Будь ласка, зв’яжіться з нами ще раз."
-    )
-    await update.message.reply_text(confirmation, reply_markup=KEYBOARD)
+    delivered = await send_to_admin(context, request_text)
+    if delivered:
+        await update.message.reply_text(
+            "✅ Дякуємо! Вашу заявку передано MAXIMUM+. "
+            "Менеджер уточнить ціну, наявність товару та деталі замовлення й зв'яжеться з вами.",
+            reply_markup=KEYBOARD,
+        )
+    else:
+        await update.message.reply_text(
+            "На жаль, зараз не вдалося передати заявку менеджеру автоматично. "
+            "Будь ласка, спробуйте пізніше або напишіть нам ще раз.",
+            reply_markup=KEYBOARD,
+        )
+    context.user_data.clear()
     return ConversationHandler.END
+
+
+async def edit_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await update.message.reply_text(
+        "Добре, давайте виправимо заявку. Напишіть, будь ласка, що саме потрібно:",
+        reply_markup=KEYBOARD,
+    )
+    context.user_data.pop("details", None)
+    context.user_data.pop("product", None)
+    context.user_data.pop("address", None)
+    context.user_data.pop("phone", None)
+    context.user_data.pop("name", None)
+    return DETAILS
 
 
 async def send_to_admin(context: ContextTypes.DEFAULT_TYPE, message: str) -> bool:
@@ -143,115 +273,96 @@ async def send_to_admin(context: ContextTypes.DEFAULT_TYPE, message: str) -> boo
         return False
 
 
-async def request_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def manager_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
-    text = update.message.text.strip()
-    if text in SERVICE_BUTTONS:
-        context.user_data["category"] = SERVICE_BUTTONS[text]
-        context.user_data["details"] = ""
-        await update.message.reply_text(f"Добре! Напишіть, будь ласка, що саме потрібно у напрямі «{SERVICE_BUTTONS[text]}»:", reply_markup=ReplyKeyboardRemove())
-        return REQUEST_DETAILS
-
-    context.user_data["details"] = text
-    context.user_data["category"] = detect_category(text)
+    context.user_data["category"] = "Консультація менеджера"
+    context.user_data["manager_requested"] = True
     await update.message.reply_text(
-        f"Зрозумів ваш запит: {context.user_data['category']}.\n"
-        "Напишіть адресу, де потрібно виконати роботу або доставити товар:"
+        "Звичайно! Напишіть, будь ласка, з яким питанням вам потрібна допомога менеджера.",
+        reply_markup=KEYBOARD,
     )
-    return REQUEST_ADDRESS
+    return DETAILS
 
 
-async def request_details(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    details = update.message.text.strip()
-    context.user_data["details"] = details
-    context.user_data["category"] = detect_category(details)
-    await update.message.reply_text("Напишіть адресу, де потрібно виконати роботу або доставити товар:")
-    return REQUEST_ADDRESS
-
-
-async def request_address(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data["address"] = update.message.text.strip()
-    await update.message.reply_text("Вкажіть номер телефону для зв’язку:")
-    return REQUEST_PHONE
-
-
-async def request_phone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data["phone"] = update.message.text.strip()
-    await update.message.reply_text("Як до вас звертатися? Введіть ім’я:")
-    return REQUEST_NAME
-
-
-async def request_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data["name"] = update.message.text.strip()
-    user = update.effective_user
-    username = f"@{user.username}" if user and user.username else "не вказано"
-    request_text = (
-        "🆕 НОВА ЗАЯВКА MAXIMUM+\n"
-        f"Напрям: {context.user_data.get('category')}\n"
-        f"Запит клієнта: {context.user_data.get('details')}\n"
-        f"Адреса: {context.user_data.get('address')}\n"
-        f"Телефон: {context.user_data.get('phone')}\n"
-        f"Ім’я: {context.user_data.get('name')}\n"
-        f"Telegram: {username}"
-    )
-    delivered = await send_to_admin(context, request_text)
-    confirmation = (
-        "Дякуємо! Заявку передано MAXIMUM+. Ми зв’яжемося з вами найближчим часом."
-        if delivered else
-        "Дякуємо! Заявку заповнено, але зараз не вдалося передати її адміністратору. Будь ласка, напишіть нам пізніше."
-    )
-    await update.message.reply_text(confirmation, reply_markup=KEYBOARD)
-    return ConversationHandler.END
+async def menu_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = update.message.text.strip()
+    if text == "📍 Наша адреса":
+        await update.message.reply_text(
+            "📍 Наша адреса: м. Миколаїв, вул. Кузнечна, 192 а/2.",
+            reply_markup=KEYBOARD,
+        )
+        return ConversationHandler.END
+    if text == "🧑‍💼 Менеджер":
+        return await manager_request(update, context)
+    return await begin_request(update, context)
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
-    await update.message.reply_text("Оформлення скасовано. Повертаємося до меню.", reply_markup=KEYBOARD)
+    await update.message.reply_text(
+        "Оформлення скасовано. Якщо знадобиться допомога, ми завжди раді вам!",
+        reply_markup=KEYBOARD,
+    )
     return ConversationHandler.END
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        "Оберіть напрям у меню або напишіть своїми словами, що вам потрібно. "
+        "Для скасування заявки введіть /cancel.",
+        reply_markup=KEYBOARD,
+    )
 
 
 def main() -> None:
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN не заданий у змінних середовища Render")
     if not RENDER_EXTERNAL_URL:
-        raise RuntimeError("RENDER_EXTERNAL_URL не заданий. Перевірте, що сервіс створено як Render Web Service.")
+        raise RuntimeError("RENDER_EXTERNAL_URL не заданий. Перевірте налаштування Render Web Service.")
 
     app = Application.builder().token(BOT_TOKEN).build()
-    order_handler = ConversationHandler(
-        entry_points=[MessageHandler(filters.Regex("^🛒 Зробити замовлення$"), order_start)],
-        states={
-            NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_name)],
-            PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_phone)],
-            CATEGORY: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_category)],
-            DETAILS: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_details)],
-        },
-        fallbacks=[CommandHandler("cancel", cancel)],
-    )
-    service_buttons_pattern = r"^(?:👷 Послуги|🔧 Сантехніка|⚡ Електрика|🏠 Побутова техніка)$"
-    service_handler = ConversationHandler(
+
+    conversation = ConversationHandler(
         entry_points=[
-            MessageHandler(filters.Regex(service_buttons_pattern), request_start),
-            MessageHandler(
-                filters.TEXT & ~filters.COMMAND & ~filters.Regex(
-                    r"^(?:👷 Послуги|🔧 Сантехніка|⚡ Електрика|🏠 Побутова техніка|🚚 Доставка|🛒 Зробити замовлення|📍 Наша адреса|📞 Контакти)$"
-                ),
-                request_start,
-            ),
+            CommandHandler("start", start),
+            MessageHandler(filters.Regex(MENU_PATTERN), menu_action),
+            MessageHandler(TEXT_INPUT, begin_from_text),
         ],
         states={
-            REQUEST_DETAILS: [MessageHandler(filters.TEXT & ~filters.COMMAND, request_details)],
-            REQUEST_ADDRESS: [MessageHandler(filters.TEXT & ~filters.COMMAND, request_address)],
-            REQUEST_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, request_phone)],
-            REQUEST_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, request_name)],
+            DETAILS: [
+                MessageHandler(TEXT_INPUT, get_details),
+            ],
+            PRODUCT: [
+                MessageHandler(TEXT_INPUT, get_product),
+            ],
+            ADDRESS: [
+                MessageHandler(TEXT_INPUT, get_address),
+            ],
+            PHONE: [
+                MessageHandler(TEXT_INPUT, get_phone),
+            ],
+            NAME: [
+                MessageHandler(TEXT_INPUT, get_name),
+            ],
+            CONFIRM: [
+                MessageHandler(filters.Regex(r"^✅ Підтвердити заявку$"), confirm_request),
+                MessageHandler(filters.Regex(r"^✏️ Змінити$"), edit_request),
+            ],
         },
-        fallbacks=[CommandHandler("cancel", cancel)],
+        fallbacks=[
+            CommandHandler("start", start),
+            CommandHandler("cancel", cancel),
+            MessageHandler(filters.Regex(MENU_PATTERN), menu_action),
+            MessageHandler(filters.Regex(r"^❌ Скасувати$"), cancel),
+        ],
+        allow_reentry=True,
+        per_chat=True,
+        per_user=True,
     )
 
-    app.add_handler(CommandHandler("start", start))
+    app.add_handler(conversation)
     app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(order_handler)
-    app.add_handler(service_handler)
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, help_command))
 
     webhook_url = f"{RENDER_EXTERNAL_URL}/{WEBHOOK_PATH}"
     logger.info("Starting MAXIMUM+ webhook service on port %s", PORT)
