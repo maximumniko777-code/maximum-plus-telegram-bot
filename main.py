@@ -370,6 +370,26 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     )
 
 
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Log unexpected bot errors and notify the configured admin chat."""
+    error = context.error
+    logger.error(
+        "Unhandled Telegram bot error",
+        exc_info=(type(error), error, error.__traceback__) if error else None,
+    )
+    update_type = type(update).__name__ if update is not None else "невідомо"
+    user = getattr(update, "effective_user", None)
+    user_label = f"ID {user.id}" if user else "невідомий користувач"
+    notice = (
+        "⚠️ ПОМИЛКА MAXIMUM+\n"
+        f"Тип оновлення: {update_type}\n"
+        f"Користувач: {user_label}\n"
+        f"Помилка: {type(error).__name__ if error else 'невідома'}\n"
+        "Перевірте журнали Render для повної технічної інформації."
+    )
+    await send_to_admin(context, notice)
+
 def main() -> None:
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN не заданий у змінних середовища Render")
@@ -417,6 +437,7 @@ def main() -> None:
     )
 
     app.add_handler(conversation)
+    app.add_error_handler(error_handler)
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, help_command))
 
