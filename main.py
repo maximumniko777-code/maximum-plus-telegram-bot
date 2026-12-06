@@ -363,10 +363,10 @@ async def edit_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
 
 
 async def send_to_admin(context: ContextTypes.DEFAULT_TYPE, message: str) -> bool:
+    global ADMIN_ID
     if not ADMIN_ID:
         logger.error("ADMIN_ID не налаштований; заявку не переслано")
         return False
-    global ADMIN_ID
     try:
         await context.bot.send_message(chat_id=ADMIN_ID, text=message)
         return True
@@ -387,6 +387,7 @@ async def send_to_admin(context: ContextTypes.DEFAULT_TYPE, message: str) -> boo
 
 async def send_to_masters(context: ContextTypes.DEFAULT_TYPE, message: str) -> bool:
     """Publish a new work request to the masters group with a one-person claim button."""
+    global MASTERS_CHAT_ID
     if not MASTERS_CHAT_ID:
         logger.error("MASTERS_CHAT_ID не налаштований; заявку не опубліковано для майстрів")
         return False
@@ -398,7 +399,6 @@ async def send_to_masters(context: ContextTypes.DEFAULT_TYPE, message: str) -> b
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("🙋 Взяти замовлення", callback_data="job:take")]
     ])
-    global MASTERS_CHAT_ID
     try:
         await context.bot.send_message(
             chat_id=MASTERS_CHAT_ID,
