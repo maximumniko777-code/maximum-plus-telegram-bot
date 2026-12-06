@@ -553,7 +553,9 @@ def main() -> None:
             MessageHandler(filters.Regex(MENU_PATTERN), menu_action),
             MessageHandler(filters.Regex(r"^❌ Скасувати$"), cancel),
         ],
-        allow_reentry=True,
+        # Do not restart an active customer conversation on every free-text reply.
+        # Re-entry is reserved for /start and explicit menu/fallback actions.
+        allow_reentry=False,
         per_chat=True,
         per_user=True,
     )
