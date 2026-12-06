@@ -194,15 +194,15 @@ async def begin_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     context.user_data.clear()
     details = update.message.text.strip()
     context.user_data["details"] = details
-    context.user_data["category"] = detect_category(details)
+    context.user_data["category"] = "Інший запит — на розгляд менеджера"
     await update.message.reply_text(
         f"Зрозумів ваш запит: {context.user_data['category']}.\n"
         "Уточнімо деталі, щоб підібрати правильний товар або послугу.",
         reply_markup=KEYBOARD,
     )
     await update.message.reply_text(
-        "Чи потрібен вам конкретний товар? Напишіть його назву або опишіть, що потрібно. "
-        "Якщо товар не потрібен, напишіть «Не потрібен».",
+        "Якщо знаєте назву товару, бренд або модель — напишіть їх. Підійде будь-який товар, навіть якщо його немає в меню. "
+        "Якщо товар не потрібен, напишіть «Не потрібен». Менеджер перевірить можливість замовлення.",
     )
     return PRODUCT
 
@@ -212,17 +212,14 @@ async def get_details(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         return await menu_action(update, context)
     details = update.message.text.strip()
     context.user_data["details"] = details
-    # A specific description may identify the category more accurately than a generic menu choice.
-    detected = detect_category(details)
-    if detected != "Послуги / консультація":
-        context.user_data["category"] = detected
+    # Keep the customer's wording intact; the manager classifies unusual or mixed requests.
     if context.user_data.get("category") == "Газове обладнання":
         await update.message.reply_text(
             "Важливо: підключення, ремонт і заміну газового обладнання має виконувати кваліфікований фахівець."
         )
     await update.message.reply_text(
-        "Чи потрібен вам конкретний товар? Напишіть його назву, модель або опишіть, що потрібно.\n"
-        "Якщо товар не потрібен, напишіть «Не потрібен».",
+        "Якщо знаєте назву товару, бренд або модель — напишіть їх. Можна вказати будь-який товар, навіть якщо його немає в меню.\n"
+        "Якщо товар не потрібен, напишіть «Не потрібен». Менеджер перевірить можливість замовлення.",
     )
     return PRODUCT
 
@@ -279,7 +276,7 @@ async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         f"Адреса: {context.user_data.get('address')}\n"
         f"Телефон: {context.user_data.get('phone')}\n"
         f"Ім'я: {context.user_data.get('name')}\n\n"
-        "Ціну та наявність товару менеджер підтвердить окремо.\n"
+        "Менеджер розгляне будь-який товар або послугу та окремо підтвердить можливість замовлення, ціну й наявність.\n"
         "Надіслати заявку?"
     )
     await update.message.reply_text(summary, reply_markup=CONFIRM_KEYBOARD)
