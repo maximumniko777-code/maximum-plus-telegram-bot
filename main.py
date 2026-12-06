@@ -371,6 +371,18 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 
+async def test_alert(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Send a harmless test notice only when invoked inside the configured admin group."""
+    if not update.effective_chat or not ADMIN_ID or update.effective_chat.id != ADMIN_ID:
+        if update.effective_message:
+            await update.effective_message.reply_text("Цю команду можна запускати лише в налаштованій групі адміністраторів.")
+        return
+    await context.bot.send_message(
+        chat_id=ADMIN_ID,
+        text="🧪 ТЕСТ MAXIMUM+\n\nЗв'язок бота з групою працює. Це тестове повідомлення, не замовлення і не помилка.",
+    )
+
+
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Log unexpected bot errors and notify the configured admin chat."""
     error = context.error
@@ -438,6 +450,7 @@ def main() -> None:
 
     app.add_handler(conversation)
     app.add_error_handler(error_handler)
+    app.add_handler(CommandHandler("testalert", test_alert))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, help_command))
 
