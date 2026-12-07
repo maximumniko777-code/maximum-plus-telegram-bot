@@ -544,14 +544,13 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    # Some Telegram updates (for example, edited messages) have no update.message.
+    # Some updates have no message; group chats may also reject reply keyboards.
     message = update.effective_message
     if message is None:
         return
     await message.reply_text(
         "Оберіть напрям у меню або напишіть своїми словами, що вам потрібно. "
-        "Для скасування заявки введіть /cancel.",
-        reply_markup=KEYBOARD,
+        "Для скасування заявки введіть /cancel."
     )
 
 
