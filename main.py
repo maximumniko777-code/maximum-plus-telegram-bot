@@ -288,6 +288,18 @@ async def get_product(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     context.user_data["product"] = "" if product.lower() in (
         "не потрібен", "ні", "немає", "не треба", "без товару"
     ) else product
+    # Reclassify the request from the actual product name, not only the menu button.
+    combined_request = " ".join([
+        context.user_data.get("details", ""),
+        context.user_data.get("product", ""),
+    ])
+    detected_category = detect_category(combined_request)
+    if detected_category in {
+        "Побутова техніка", "Дрібна побутова техніка", "Газове обладнання",
+        "Котли, бойлери та опалення", "Душові системи", "Ванна кімната",
+        "Насоси та фільтри", "Сантехніка", "Електрика", "Доставка",
+    }:
+        context.user_data["category"] = detected_category
     await update.message.reply_text(
         "Щоб підібрати найкраще рішення, напишіть ваші побажання: бажаний рівень якості (бюджетний, оптимальний або преміум), "
         "орієнтовний бюджет і коли потрібно виконати роботу чи отримати товар. "
@@ -382,7 +394,8 @@ async def send_to_crm(user_data: dict, user) -> bool:
     )
 
     def send():
-        with urllib.request.urlopen(request, timeout=15) as response:
+        # Allow the free CRM service time to wake after inactivity.
+        with urllib.request.urlopen(request, timeout=60) as response:
             return json.loads(response.read().decode("utf-8"))
 
     try:
