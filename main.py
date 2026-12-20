@@ -1,10 +1,17 @@
 import asyncio
+import hmac
 import json
 import logging
 import os
 import re
 import urllib.error
 import urllib.request
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse, Response
+from starlette.routing import Route
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.error import ChatMigrated
@@ -730,15 +737,49 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, help_command))
 
     webhook_url = f"{RENDER_EXTERNAL_URL}/{WEBHOOK_PATH}"
-    logger.info("Starting MAXIMUM+ webhook service on port %s", PORT)
-    app.run_webhook(
-        listen="0.0.0.0",
+
+    async def telegram_webhook(request: Request) -> Response:
+        supplied_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if not hmac.compare_digest(supplied_secret, WEBHOOK_SECRET):
+            return PlainTextResponse("Forbidden", status_code=403)
+        try:
+            payload = await request.json()
+            telegram_update = Update.de_json(data=payload, bot=app.bot)
+        except Exception:
+            return PlainTextResponse("Bad Request", status_code=400)
+        await app.update_queue.put(telegram_update)
+        return PlainTextResponse("OK", status_code=200)
+
+    async def health(_: Request) -> PlainTextResponse:
+        return PlainTextResponse("MAXIMUM+ Telegram bot is running", status_code=200)
+
+    web_app = Starlette(routes=[
+        Route("/health", health, methods=["GET", "HEAD"]),
+        Route(f"/{WEBHOOK_PATH}", telegram_webhook, methods=["POST"]),
+    ])
+    server = uvicorn.Server(uvicorn.Config(
+        app=web_app,
+        host="0.0.0.0",
         port=PORT,
-        url_path=WEBHOOK_PATH,
-        webhook_url=webhook_url,
-        secret_token=WEBHOOK_SECRET,
-        drop_pending_updates=True,
-    )
+        log_level="info",
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    ))
+
+    logger.info("Starting MAXIMUM+ webhook service on port %s", PORT)
+    async def run_server() -> None:
+        async with app:
+            await app.start()
+            await app.bot.set_webhook(
+                url=webhook_url,
+                allowed_updates=Update.ALL_TYPES,
+                drop_pending_updates=True,
+                secret_token=WEBHOOK_SECRET,
+            )
+            await server.serve()
+            await app.stop()
+
+    asyncio.run(run_server())
 
 
 if __name__ == "__main__":
