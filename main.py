@@ -786,7 +786,9 @@ def main() -> None:
             await app.bot.set_webhook(
                 url=webhook_url,
                 allowed_updates=Update.ALL_TYPES,
-                drop_pending_updates=True,
+                # Keep Telegram updates queued during Render cold starts/restarts.
+                # Telegram retries webhook delivery; never discard pending customer messages.
+                drop_pending_updates=False,
                 secret_token=WEBHOOK_SECRET,
             )
             await server.serve()
