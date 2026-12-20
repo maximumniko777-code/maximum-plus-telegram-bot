@@ -1,7 +1,10 @@
 import asyncio
+import json
 import logging
 import os
 import re
+import urllib.error
+import urllib.request
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.error import ChatMigrated
@@ -28,6 +31,8 @@ ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
 ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.lstrip("-").isdigit() else None
 MASTERS_CHAT_ID_RAW = os.getenv("MASTERS_CHAT_ID", "").strip()
 MASTERS_CHAT_ID = int(MASTERS_CHAT_ID_RAW) if MASTERS_CHAT_ID_RAW.lstrip("-").isdigit() else None
+CRM_API_URL = os.getenv("CRM_API_URL", "https://maximum-plus-crm.onrender.com").rstrip("/")
+CRM_WEBHOOK_SECRET = os.getenv("CRM_WEBHOOK_SECRET", "").strip()
 MASTER_JOB_LOCK = asyncio.Lock()
 PORT = int(os.getenv("PORT", "10000"))
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
@@ -342,6 +347,49 @@ async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return CONFIRM
 
 
+async def send_to_crm(user_data: dict, user) -> bool:
+    """Register a confirmed Telegram request in MAXIMUM+ CRM."""
+    if not CRM_WEBHOOK_SECRET:
+        logger.error("CRM_WEBHOOK_SECRET не налаштований; заявку не синхронізовано з CRM")
+        return False
+    payload = {
+        "full_name": user_data.get("name") or "Клієнт Telegram",
+        "phone": user_data.get("phone") or "",
+        "city": "Миколаїв",
+        "address": user_data.get("address"),
+        "category": user_data.get("category") or "Не визначено",
+        "details": user_data.get("details") or "Не вказано",
+        "product": user_data.get("product"),
+        "preferences": user_data.get("preferences"),
+        "telegram_username": f"@{user.username}" if user and user.username else None,
+        "telegram_user_id": str(user.id) if user else None,
+    }
+    request = urllib.request.Request(
+        f"{CRM_API_URL}/api/public/telegram-order",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "X-CRM-Webhook-Secret": CRM_WEBHOOK_SECRET,
+        },
+        method="POST",
+    )
+
+    def send():
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    try:
+        result = await asyncio.to_thread(send)
+        logger.info("Telegram-заявку збережено в CRM, номер #%s", result.get("order_number"))
+        return bool(result.get("ok"))
+    except urllib.error.HTTPError as exc:
+        logger.error("CRM відхилила Telegram-заявку: HTTP %s", exc.code)
+        return False
+    except Exception:
+        logger.exception("Не вдалося передати Telegram-заявку до CRM")
+        return False
+
+
 async def confirm_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = update.effective_user
     username = f"@{user.username}" if user and user.username else "не вказано"
@@ -359,6 +407,7 @@ async def confirm_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         f"Telegram: {username}\n"
         f"Telegram ID: {user_id}"
     )
+    crm_saved = await send_to_crm(context.user_data, user)
     delivered = await send_to_admin(context, request_text)
     work_words = (
         "ремонт", "монтаж", "встанов", "підключ", "замін", "полагод",
@@ -370,24 +419,39 @@ async def confirm_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         or any(word in context.user_data.get("details", "").lower() for word in work_words)
     )
     sent_to_masters = await send_to_masters(context, request_text) if is_work_request else True
-    if delivered:
-        if not sent_to_masters:
-            await send_to_admin(
-                context,
-                "⚠️ УВАГА: заявку прийнято в клієнтську групу, але не вдалося опублікувати її в групі майстрів. "
-                "Перевірте MASTERS_CHAT_ID та права бота в групі майстрів."
-            )
-        await update.message.reply_text(
-            "✅ Дякуємо! Вашу заявку передано MAXIMUM+. "
-            "Менеджер уточнить ціну, наявність товару та деталі замовлення й зв'яжеться з вами.",
-            reply_markup=KEYBOARD,
+    if delivered and not crm_saved:
+        await send_to_admin(
+            context,
+            "⚠️ УВАГА: Telegram прийняв заявку, але CRM не підтвердила її реєстрацію. "
+            "Перевірте інтеграцію CRM_WEBHOOK_SECRET та журнали сервісів."
+        )
+    if delivered and not sent_to_masters:
+        await send_to_admin(
+            context,
+            "⚠️ УВАГА: заявку прийнято адміністратором, але не вдалося опублікувати її в групі майстрів. "
+            "Перевірте MASTERS_CHAT_ID та права бота в групі майстрів."
+        )
+    if crm_saved and delivered:
+        reply = (
+            "✅ Дякуємо! Вашу заявку передано менеджеру та зареєстровано в CRM MAXIMUM+. "
+            "Менеджер уточнить ціну, наявність товару й деталі та зв'яжеться з вами."
+        )
+    elif crm_saved:
+        reply = (
+            "✅ Вашу заявку зареєстровано в CRM MAXIMUM+. "
+            "Сповіщення адміністратору не підтверджено, але менеджер зможе побачити заявку в CRM."
+        )
+    elif delivered:
+        reply = (
+            "✅ Вашу заявку передано менеджеру MAXIMUM+ у Telegram. "
+            "Зараз є затримка із записом у CRM; менеджера повідомлено про це."
         )
     else:
-        await update.message.reply_text(
-            "На жаль, зараз не вдалося передати заявку менеджеру автоматично. "
-            "Будь ласка, спробуйте пізніше або напишіть нам ще раз.",
-            reply_markup=KEYBOARD,
+        reply = (
+            "На жаль, зараз не вдалося передати заявку автоматично. "
+            "Будь ласка, спробуйте пізніше або напишіть нам ще раз."
         )
+    await update.message.reply_text(reply, reply_markup=KEYBOARD)
     context.user_data.clear()
     return ConversationHandler.END
 
