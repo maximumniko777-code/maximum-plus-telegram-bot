@@ -44,8 +44,8 @@ MASTER_JOB_LOCK = asyncio.Lock()
 PORT = int(os.getenv("PORT", "10000"))
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 
-WEBHOOK_PATH = BOT_TOKEN.replace(":", "_")
-WEBHOOK_SECRET = BOT_TOKEN.split(":", 1)[-1]
+WEBHOOK_PATH = "telegram-webhook"
+WEBHOOK_SECRET = "".join(os.getenv("WEBHOOK_SECRET", "").split())
 
 # One conversation handler owns the entire customer journey.
 DETAILS, PRODUCT, PREFERENCES, ADDRESS, PHONE, NAME, CONFIRM = range(7)
@@ -694,6 +694,8 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 def main() -> None:
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN не заданий у змінних середовища Render")
+    if not WEBHOOK_SECRET or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", WEBHOOK_SECRET):
+        raise RuntimeError("WEBHOOK_SECRET не заданий або має неприпустимий формат у Render")
     if not RENDER_EXTERNAL_URL:
         raise RuntimeError("RENDER_EXTERNAL_URL не заданий. Перевірте налаштування Render Web Service.")
 
@@ -767,6 +769,7 @@ def main() -> None:
         return PlainTextResponse("MAXIMUM+ Telegram bot is running", status_code=200)
 
     web_app = Starlette(routes=[
+        Route("/", health, methods=["GET", "HEAD"]),
         Route("/health", health, methods=["GET", "HEAD"]),
         Route(f"/{WEBHOOK_PATH}", telegram_webhook, methods=["POST"]),
     ])
