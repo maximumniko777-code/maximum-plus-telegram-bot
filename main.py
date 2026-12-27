@@ -753,20 +753,28 @@ def main() -> None:
 
     webhook_url = f"{RENDER_EXTERNAL_URL}/{WEBHOOK_PATH}"
 
+    bot_username = "unknown"
+
     async def telegram_webhook(request: Request) -> Response:
         supplied_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
         if not hmac.compare_digest(supplied_secret, WEBHOOK_SECRET):
+            logger.warning("Rejected Telegram webhook request: invalid secret header")
             return PlainTextResponse("Forbidden", status_code=403)
         try:
             payload = await request.json()
             telegram_update = Update.de_json(data=payload, bot=app.bot)
         except Exception:
+            logger.exception("Could not parse incoming Telegram webhook update")
             return PlainTextResponse("Bad Request", status_code=400)
+        logger.info("Received Telegram update id=%s", telegram_update.update_id)
         await app.update_queue.put(telegram_update)
         return PlainTextResponse("OK", status_code=200)
 
     async def health(_: Request) -> PlainTextResponse:
-        return PlainTextResponse("MAXIMUM+ Telegram bot is running", status_code=200)
+        return PlainTextResponse(
+            f"MAXIMUM+ Telegram bot is running (@{bot_username})",
+            status_code=200,
+        )
 
     web_app = Starlette(routes=[
         Route("/", health, methods=["GET", "HEAD"]),
@@ -784,15 +792,32 @@ def main() -> None:
 
     logger.info("Starting MAXIMUM+ webhook service on port %s", PORT)
     async def run_server() -> None:
+        nonlocal bot_username
         async with app:
             await app.start()
-            await app.bot.set_webhook(
+            bot_identity = await app.bot.get_me()
+            bot_username = bot_identity.username or "unknown"
+            logger.info(
+                "Telegram authentication successful: @%s (bot_id=%s)",
+                bot_username,
+                bot_identity.id,
+            )
+            webhook_registered = await app.bot.set_webhook(
                 url=webhook_url,
                 allowed_updates=Update.ALL_TYPES,
                 # Keep Telegram updates queued during Render cold starts/restarts.
                 # Telegram retries webhook delivery; never discard pending customer messages.
                 drop_pending_updates=False,
                 secret_token=WEBHOOK_SECRET,
+            )
+            webhook_info = await app.bot.get_webhook_info()
+            logger.info(
+                "Telegram webhook registration=%s; url_configured=%s; "
+                "pending_updates=%s; last_error=%s",
+                webhook_registered,
+                bool(webhook_info.url),
+                webhook_info.pending_update_count,
+                webhook_info.last_error_message or "none",
             )
             await server.serve()
             await app.stop()
