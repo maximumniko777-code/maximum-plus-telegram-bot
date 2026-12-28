@@ -60,7 +60,13 @@ MENU = [
     ["🛒 Замовити товар або послугу", "🧑‍💼 Менеджер"],
     ["📍 Наша адреса"],
 ]
-KEYBOARD = ReplyKeyboardMarkup(MENU, resize_keyboard=True)
+KEYBOARD = ReplyKeyboardMarkup(
+    MENU,
+    resize_keyboard=True,
+    one_time_keyboard=False,
+    is_persistent=True,
+    input_field_placeholder="Оберіть послугу з меню",
+)
 CONFIRM_KEYBOARD = ReplyKeyboardMarkup(
     [["✅ Підтвердити заявку", "✏️ Змінити"], ["❌ Скасувати"]],
     resize_keyboard=True,
@@ -177,6 +183,16 @@ def category_from_button(text: str) -> str:
         "🧑‍💼 Менеджер": "Консультація менеджера",
     }
     return mapping.get(text, "Послуги / консультація")
+
+
+async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Always restore the persistent service menu on demand."""
+    context.user_data.clear()
+    message = update.effective_message
+    if message is None:
+        return
+    logger.info("Menu requested by Telegram user_id=%s", update.effective_user.id if update.effective_user else "unknown")
+    await message.reply_text(WELCOME, reply_markup=KEYBOARD)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -744,6 +760,7 @@ def main() -> None:
         per_user=True,
     )
 
+    app.add_handler(CommandHandler("menu", menu_command))
     app.add_handler(conversation)
     app.add_error_handler(error_handler)
     app.add_handler(CommandHandler("testalert", test_alert))
