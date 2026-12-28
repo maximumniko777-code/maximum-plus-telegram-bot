@@ -41,6 +41,7 @@ MASTERS_CHAT_ID = int(MASTERS_CHAT_ID_RAW) if MASTERS_CHAT_ID_RAW.lstrip("-").is
 CRM_API_URL = os.getenv("CRM_API_URL", "https://maximum-plus-crm.onrender.com").rstrip("/")
 CRM_WEBHOOK_SECRET = os.getenv("CRM_WEBHOOK_SECRET", "").strip()
 MASTER_JOB_LOCK = asyncio.Lock()
+UPDATE_PROCESS_LOCK = asyncio.Lock()
 PORT = int(os.getenv("PORT", "10000"))
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 
@@ -784,8 +785,16 @@ def main() -> None:
             logger.exception("Could not parse incoming Telegram webhook update")
             return PlainTextResponse("Bad Request", status_code=400)
         logger.info("Received Telegram update id=%s", telegram_update.update_id)
-        await app.update_queue.put(telegram_update)
-        return PlainTextResponse("OK", status_code=200)
+        try:
+            # Process webhook updates directly and serially. This guarantees that
+            # Telegram commands reach their handlers before the webhook is acknowledged.
+            async with UPDATE_PROCESS_LOCK:
+                await app.process_update(telegram_update)
+            logger.info("Processed Telegram update id=%s", telegram_update.update_id)
+            return PlainTextResponse("OK", status_code=200)
+        except Exception:
+            logger.exception("Failed to process Telegram update id=%s", telegram_update.update_id)
+            return PlainTextResponse("Internal Server Error", status_code=500)
 
     async def health(_: Request) -> PlainTextResponse:
         return PlainTextResponse(
