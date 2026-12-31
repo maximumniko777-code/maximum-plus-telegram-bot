@@ -7,8 +7,6 @@ import asyncio
 import base64
 import json
 import logging
-import time
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote, quote_plus
 from urllib.request import Request, urlopen
 
@@ -22,7 +20,6 @@ class SupabaseHttpPersistence(BasePersistence):
         super().__init__(update_interval=update_interval)
         self.base_url = crm_api_url.rstrip("/")
         self.secret = webhook_secret
-        self._retry_after = 0.0
 
     def _request(self, method: str, path: str, payload=None):
         if not self.secret:
