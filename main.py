@@ -42,6 +42,7 @@ MASTERS_CHAT_ID_RAW = os.getenv("MASTERS_CHAT_ID", "").strip()
 MASTERS_CHAT_ID = int(MASTERS_CHAT_ID_RAW) if MASTERS_CHAT_ID_RAW.lstrip("-").isdigit() else None
 CRM_API_URL = os.getenv("CRM_API_URL", "https://maximum-plus-crm.onrender.com").rstrip("/")
 CRM_WEBHOOK_SECRET = os.getenv("CRM_WEBHOOK_SECRET", "").strip()
+TELEGRAM_STATE_API_SECRET = os.getenv("TELEGRAM_STATE_API_SECRET", "").strip()
 MASTER_JOB_LOCK = asyncio.Lock()
 UPDATE_PROCESS_LOCK = asyncio.Lock()
 PORT = int(os.getenv("PORT", "10000"))
@@ -718,8 +719,10 @@ def main() -> None:
         raise RuntimeError("WEBHOOK_SECRET не заданий або має неприпустимий формат у Render")
     if not RENDER_EXTERNAL_URL:
         raise RuntimeError("RENDER_EXTERNAL_URL не заданий. Перевірте налаштування Render Web Service.")
+    if not TELEGRAM_STATE_API_SECRET:
+        raise RuntimeError("TELEGRAM_STATE_API_SECRET не заданий у Render для захищеного збереження діалогів.")
 
-    persistence = SupabaseHttpPersistence(CRM_API_URL, CRM_WEBHOOK_SECRET, update_interval=2)
+    persistence = SupabaseHttpPersistence(CRM_API_URL, TELEGRAM_STATE_API_SECRET, update_interval=2)
     app = Application.builder().token(BOT_TOKEN).persistence(persistence).build()
 
     conversation = ConversationHandler(
