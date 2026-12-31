@@ -43,30 +43,27 @@ class SupabaseHttpPersistence(BasePersistence):
             raw = response.read()
             return json.loads(raw.decode("utf-8")) if raw else {}
 
-    async def _safe_request(self, method: str, path: str, payload=None):
-        if time.monotonic() < self._retry_after:
-            return None
-        try:
-            return await asyncio.to_thread(self._request, method, path, payload)
-        except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
-            self._retry_after = time.monotonic() + 30
-            logger.warning("CRM conversation persistence temporarily unavailable: %s", type(exc).__name__)
-            return None
+    async def _request_async(self, method: str, path: str, payload=None):
+        # Persistence is a durability boundary: never silently acknowledge a
+        # Telegram update if its state could not be stored.
+        return await asyncio.to_thread(self._request, method, path, payload)
 
     async def _load_prefix(self, prefix: str):
-        result = await self._safe_request(
+        result = await self._request_async(
             "GET", "/api/internal/telegram-state?prefix=" + quote_plus(prefix)
         )
-        return result.get("items", []) if isinstance(result, dict) else []
+        if not isinstance(result, dict) or not isinstance(result.get("items"), list):
+            raise RuntimeError("CRM returned an invalid Telegram state response")
+        return result["items"]
 
     async def _save(self, key: str, payload: dict):
-        await self._safe_request(
+        await self._request_async(
             "PUT", "/api/internal/telegram-state/" + quote(key, safe=":_-"),
             {"payload": payload},
         )
 
     async def _delete(self, key: str):
-        await self._safe_request(
+        await self._request_async(
             "DELETE", "/api/internal/telegram-state/" + quote(key, safe=":_-")
         )
 
