@@ -15,6 +15,8 @@ from starlette.routing import Route
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.error import ChatMigrated
+from supabase_persistence import SupabaseHttpPersistence
+
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -717,9 +719,12 @@ def main() -> None:
     if not RENDER_EXTERNAL_URL:
         raise RuntimeError("RENDER_EXTERNAL_URL не заданий. Перевірте налаштування Render Web Service.")
 
-    app = Application.builder().token(BOT_TOKEN).build()
+    persistence = SupabaseHttpPersistence(CRM_API_URL, CRM_WEBHOOK_SECRET, update_interval=2)
+    app = Application.builder().token(BOT_TOKEN).persistence(persistence).build()
 
     conversation = ConversationHandler(
+        name="maximum_plus_customer_flow",
+        persistent=True,
         entry_points=[
             CommandHandler("start", start),
             MessageHandler(filters.Regex(MENU_PATTERN), menu_action),
@@ -791,6 +796,8 @@ def main() -> None:
             # Telegram commands reach their handlers before the webhook is acknowledged.
             async with UPDATE_PROCESS_LOCK:
                 await app.process_update(telegram_update)
+                # Persist the latest user_data before acknowledging Telegram.
+                await app.update_persistence()
             logger.info("Processed Telegram update id=%s", telegram_update.update_id)
             return PlainTextResponse("OK", status_code=200)
         except Exception:
