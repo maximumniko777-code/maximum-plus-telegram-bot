@@ -46,12 +46,34 @@ class SupabaseHttpPersistence(BasePersistence):
         return await asyncio.to_thread(self._request, method, path, payload)
 
     async def _load_prefix(self, prefix: str):
-        result = await self._request_async(
-            "GET", "/api/internal/telegram-state?prefix=" + quote_plus(prefix)
-        )
-        if not isinstance(result, dict) or not isinstance(result.get("items"), list):
-            raise RuntimeError("CRM returned an invalid Telegram state response")
-        return result["items"]
+        rows = []
+        offset = 0
+        while True:
+            query = (
+                "prefix=" + quote_plus(prefix)
+                + "&offset=" + str(offset)
+                + "&limit=500"
+            )
+            result = await self._request_async(
+                "GET", "/api/internal/telegram-state?" + query
+            )
+            if (
+                not isinstance(result, dict)
+                or not isinstance(result.get("items"), list)
+                or not isinstance(result.get("has_more"), bool)
+            ):
+                raise RuntimeError("CRM returned an invalid Telegram state response")
+
+            page = result["items"]
+            rows.extend(page)
+            if not result["has_more"]:
+                return rows
+            if not page:
+                raise RuntimeError("CRM returned an empty Telegram state page with more records")
+            next_offset = result.get("next_offset")
+            if not isinstance(next_offset, int) or next_offset != offset + len(page):
+                raise RuntimeError("CRM returned an invalid Telegram state pagination cursor")
+            offset = next_offset
 
     async def _save(self, key: str, payload: dict):
         await self._request_async(
