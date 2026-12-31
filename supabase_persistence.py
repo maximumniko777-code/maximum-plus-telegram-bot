@@ -99,6 +99,7 @@ class SupabaseHttpPersistence(BasePersistence):
         for row in rows:
             try:
                 encoded = row["state_key"][len(prefix):]
+                encoded += "=" * (-len(encoded) % 4)
                 key = tuple(json.loads(base64.urlsafe_b64decode(encoded.encode()).decode()))
                 value = (row.get("payload") or {}).get("value")
                 if value is not None:
