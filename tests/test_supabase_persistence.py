@@ -54,7 +54,7 @@ class TelegramPersistenceTests(unittest.TestCase):
                 }
 
             store._request_async = paged_request
-            rows = await store._load_prefix("user:")
+            rows = await SupabaseHttpPersistence._load_prefix(store, "user:")
             self.assertEqual(len(rows), 2)
             self.assertEqual(len(calls), 2)
             self.assertIn("offset=1", calls[1])
@@ -74,7 +74,7 @@ class TelegramPersistenceTests(unittest.TestCase):
 
             store._request_async = broken_request
             with self.assertRaises(RuntimeError):
-                await store._load_prefix("user:")
+                await SupabaseHttpPersistence._load_prefix(store, "user:")
 
         asyncio.run(scenario())
 
