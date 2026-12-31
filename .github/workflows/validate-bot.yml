@@ -1,0 +1,35 @@
+name: Validate MAXIMUM+ Telegram bot
+
+on:
+  pull_request:
+    paths:
+      - "main.py"
+      - "requirements.txt"
+      - "tests/**"
+      - ".github/workflows/validate-bot.yml"
+  push:
+    branches:
+      - "main"
+    paths:
+      - "main.py"
+      - "requirements.txt"
+      - "tests/**"
+      - ".github/workflows/validate-bot.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install bot dependencies
+        run: pip install -r requirements.txt
+      - name: Check Python syntax
+        run: python -m py_compile main.py
+      - name: Run bot integration payload tests
+        run: python -m unittest discover -s tests -v
