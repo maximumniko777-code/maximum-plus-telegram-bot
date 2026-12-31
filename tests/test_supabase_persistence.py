@@ -34,6 +34,16 @@ class TelegramPersistenceTests(unittest.TestCase):
             self.assertEqual(await store.get_user_data(), {})
         asyncio.run(scenario())
 
+    def test_write_failure_is_not_silently_ignored(self):
+        async def scenario():
+            store = MemoryPersistence()
+            async def fail_request(method, path, payload=None):
+                raise OSError("simulated CRM outage")
+            store._request_async = fail_request
+            with self.assertRaises(OSError):
+                await store.update_user_data(12345, {"step": "phone"})
+        asyncio.run(scenario())
+
     def test_conversation_state_round_trip_and_delete(self):
         async def scenario():
             store = MemoryPersistence()
