@@ -383,7 +383,7 @@ async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return CONFIRM
 
 
-async def send_to_crm(user_data: dict, user) -> bool:
+async def send_to_crm(user_data: dict, user, telegram_update_id: int) -> bool:
     """Register a confirmed Telegram request in MAXIMUM+ CRM."""
     if not CRM_WEBHOOK_SECRET:
         logger.error("CRM_WEBHOOK_SECRET не налаштований; заявку не синхронізовано з CRM")
@@ -399,6 +399,7 @@ async def send_to_crm(user_data: dict, user) -> bool:
         "preferences": user_data.get("preferences"),
         "telegram_username": f"@{user.username}" if user and user.username else None,
         "telegram_user_id": str(user.id) if user else None,
+        "telegram_update_id": int(telegram_update_id),
     }
     request = urllib.request.Request(
         f"{CRM_API_URL}/api/public/telegram-order",
@@ -444,7 +445,7 @@ async def confirm_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         f"Telegram: {username}\n"
         f"Telegram ID: {user_id}"
     )
-    crm_saved = await send_to_crm(context.user_data, user)
+    crm_saved = await send_to_crm(context.user_data, user, update.update_id)
     delivered = await send_to_admin(context, request_text)
     work_words = (
         "ремонт", "монтаж", "встанов", "підключ", "замін", "полагод",
