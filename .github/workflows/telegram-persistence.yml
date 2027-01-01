@@ -2,21 +2,9 @@ name: Telegram persistence checks
 
 on:
   pull_request:
-    paths:
-      - "main.py"
-      - "supabase_persistence.py"
-      - "tests/**"
-      - "requirements.txt"
-      - ".github/workflows/telegram-persistence.yml"
+    branches: [main]
   push:
-    branches:
-      - "staging/telegram-state-current-main"
-    paths:
-      - "main.py"
-      - "supabase_persistence.py"
-      - "tests/**"
-      - "requirements.txt"
-      - ".github/workflows/telegram-persistence.yml"
+    branches: [main]
 
 permissions:
   contents: read
