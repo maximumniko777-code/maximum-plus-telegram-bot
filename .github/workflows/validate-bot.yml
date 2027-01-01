@@ -2,19 +2,9 @@ name: Validate MAXIMUM+ Telegram bot
 
 on:
   pull_request:
-    paths:
-      - "main.py"
-      - "requirements.txt"
-      - "tests/**"
-      - ".github/workflows/validate-bot.yml"
+    branches: [main]
   push:
-    branches:
-      - "main"
-    paths:
-      - "main.py"
-      - "requirements.txt"
-      - "tests/**"
-      - ".github/workflows/validate-bot.yml"
+    branches: [main]
 
 permissions:
   contents: read
