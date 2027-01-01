@@ -1,10 +1,17 @@
 import asyncio
+import hmac
 import json
 import logging
 import os
 import re
 import urllib.error
 import urllib.request
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse, Response
+from starlette.routing import Route
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.error import ChatMigrated
@@ -36,6 +43,12 @@ CRM_API_URL = os.getenv("CRM_API_URL", "https://maximum-plus-crm.onrender.com").
 CRM_WEBHOOK_SECRET = os.getenv("CRM_WEBHOOK_SECRET", "").strip()
 TELEGRAM_STATE_API_SECRET = os.getenv("TELEGRAM_STATE_API_SECRET", "").strip()
 MASTER_JOB_LOCK = asyncio.Lock()
+UPDATE_PROCESS_LOCK = asyncio.Lock()
+PORT = int(os.getenv("PORT", "10000"))
+RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+
+WEBHOOK_PATH = "telegram-webhook"
+WEBHOOK_SECRET = "".join(os.getenv("WEBHOOK_SECRET", "").split())
 
 # One conversation handler owns the entire customer journey.
 DETAILS, PRODUCT, PREFERENCES, ADDRESS, PHONE, NAME, CONFIRM = range(7)
@@ -699,20 +712,16 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     await send_to_admin(context, notice)
 
 def main() -> None:
-    """Run the bot as a Render Background Worker using Telegram long polling."""
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN не заданий у змінних середовища Render")
+    if not WEBHOOK_SECRET or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", WEBHOOK_SECRET):
+        raise RuntimeError("WEBHOOK_SECRET не заданий або має неприпустимий формат у Render")
+    if not RENDER_EXTERNAL_URL:
+        raise RuntimeError("RENDER_EXTERNAL_URL не заданий. Перевірте налаштування Render Web Service.")
     if not TELEGRAM_STATE_API_SECRET:
-        raise RuntimeError(
-            "TELEGRAM_STATE_API_SECRET не заданий у Render; "
-            "він потрібен для захищеного збереження діалогів."
-        )
+        raise RuntimeError("TELEGRAM_STATE_API_SECRET не заданий у Render для захищеного збереження діалогів.")
 
-    persistence = SupabaseHttpPersistence(
-        CRM_API_URL,
-        TELEGRAM_STATE_API_SECRET,
-        update_interval=2,
-    )
+    persistence = SupabaseHttpPersistence(CRM_API_URL, TELEGRAM_STATE_API_SECRET, update_interval=2)
     app = Application.builder().token(BOT_TOKEN).persistence(persistence).build()
 
     conversation = ConversationHandler(
@@ -724,12 +733,24 @@ def main() -> None:
             MessageHandler(TEXT_INPUT, begin_from_text),
         ],
         states={
-            DETAILS: [MessageHandler(TEXT_INPUT, get_details)],
-            PRODUCT: [MessageHandler(TEXT_INPUT, get_product)],
-            PREFERENCES: [MessageHandler(TEXT_INPUT, get_preferences)],
-            ADDRESS: [MessageHandler(TEXT_INPUT, get_address)],
-            PHONE: [MessageHandler(TEXT_INPUT, get_phone)],
-            NAME: [MessageHandler(TEXT_INPUT, get_name)],
+            DETAILS: [
+                MessageHandler(TEXT_INPUT, get_details),
+            ],
+            PRODUCT: [
+                MessageHandler(TEXT_INPUT, get_product),
+            ],
+            PREFERENCES: [
+                MessageHandler(TEXT_INPUT, get_preferences),
+            ],
+            ADDRESS: [
+                MessageHandler(TEXT_INPUT, get_address),
+            ],
+            PHONE: [
+                MessageHandler(TEXT_INPUT, get_phone),
+            ],
+            NAME: [
+                MessageHandler(TEXT_INPUT, get_name),
+            ],
             CONFIRM: [
                 MessageHandler(filters.Regex(r"^✅ Підтвердити заявку$"), confirm_request),
                 MessageHandler(filters.Regex(r"^✏️ Змінити$"), edit_request),
@@ -741,6 +762,8 @@ def main() -> None:
             MessageHandler(filters.Regex(MENU_PATTERN), menu_action),
             MessageHandler(filters.Regex(r"^❌ Скасувати$"), cancel),
         ],
+        # Do not restart an active customer conversation on every free-text reply.
+        # Re-entry is reserved for /start and explicit menu/fallback actions.
         allow_reentry=False,
         per_chat=True,
         per_user=True,
@@ -754,16 +777,88 @@ def main() -> None:
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, help_command))
 
-    logger.info("Starting MAXIMUM+ Telegram bot with long polling")
-    # run_polling removes any previous webhook without dropping queued updates,
-    # then continuously polls Telegram. Keep pending customer messages on restart.
-    app.run_polling(
-        poll_interval=1.0,
-        timeout=30,
-        bootstrap_retries=5,
-        drop_pending_updates=False,
-        allowed_updates=Update.ALL_TYPES,
-    )
+    webhook_url = f"{RENDER_EXTERNAL_URL}/{WEBHOOK_PATH}"
+
+    bot_username = "unknown"
+
+    async def telegram_webhook(request: Request) -> Response:
+        supplied_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if not hmac.compare_digest(supplied_secret, WEBHOOK_SECRET):
+            logger.warning("Rejected Telegram webhook request: invalid secret header")
+            return PlainTextResponse("Forbidden", status_code=403)
+        try:
+            payload = await request.json()
+            telegram_update = Update.de_json(data=payload, bot=app.bot)
+        except Exception:
+            logger.exception("Could not parse incoming Telegram webhook update")
+            return PlainTextResponse("Bad Request", status_code=400)
+        logger.info("Received Telegram update id=%s", telegram_update.update_id)
+        try:
+            # Process webhook updates directly and serially. This guarantees that
+            # Telegram commands reach their handlers before the webhook is acknowledged.
+            async with UPDATE_PROCESS_LOCK:
+                await app.process_update(telegram_update)
+                # Persist the latest user_data and conversation state before acknowledging Telegram.
+                await app.update_persistence()
+            logger.info("Processed Telegram update id=%s", telegram_update.update_id)
+            return PlainTextResponse("OK", status_code=200)
+        except Exception:
+            logger.exception("Failed to process Telegram update id=%s", telegram_update.update_id)
+            return PlainTextResponse("Internal Server Error", status_code=500)
+
+    async def health(_: Request) -> PlainTextResponse:
+        return PlainTextResponse(
+            f"MAXIMUM+ Telegram bot is running (@{bot_username})",
+            status_code=200,
+        )
+
+    web_app = Starlette(routes=[
+        Route("/", health, methods=["GET", "HEAD"]),
+        Route("/health", health, methods=["GET", "HEAD"]),
+        Route(f"/{WEBHOOK_PATH}", telegram_webhook, methods=["POST"]),
+    ])
+    server = uvicorn.Server(uvicorn.Config(
+        app=web_app,
+        host="0.0.0.0",
+        port=PORT,
+        log_level="info",
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    ))
+
+    logger.info("Starting MAXIMUM+ webhook service on port %s", PORT)
+    async def run_server() -> None:
+        nonlocal bot_username
+        async with app:
+            await app.start()
+            bot_identity = await app.bot.get_me()
+            bot_username = bot_identity.username or "unknown"
+            logger.info(
+                "Telegram authentication successful: @%s (bot_id=%s)",
+                bot_username,
+                bot_identity.id,
+            )
+            webhook_registered = await app.bot.set_webhook(
+                url=webhook_url,
+                allowed_updates=Update.ALL_TYPES,
+                # Keep Telegram updates queued during Render cold starts/restarts.
+                # Telegram retries webhook delivery; never discard pending customer messages.
+                drop_pending_updates=False,
+                secret_token=WEBHOOK_SECRET,
+            )
+            webhook_info = await app.bot.get_webhook_info()
+            logger.info(
+                "Telegram webhook registration=%s; url_configured=%s; "
+                "pending_updates=%s; last_error=%s",
+                webhook_registered,
+                bool(webhook_info.url),
+                webhook_info.pending_update_count,
+                webhook_info.last_error_message or "none",
+            )
+            await server.serve()
+            await app.stop()
+
+    asyncio.run(run_server())
 
 
 if __name__ == "__main__":
