@@ -34,6 +34,7 @@ class TelegramCrmPayloadTests(unittest.TestCase):
             "phone": "+380501234567",
             "category": "Побутова техніка",
             "details": "Тестове замовлення",
+            "campaign_code": "winter_myko_2027",
         }
 
         with patch.object(main, "CRM_WEBHOOK_SECRET", "test-crm-secret"), patch.object(
@@ -44,8 +45,20 @@ class TelegramCrmPayloadTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(captured["payload"]["telegram_update_id"], 987654321)
         self.assertEqual(captured["payload"]["telegram_user_id"], "123456")
+        self.assertEqual(captured["payload"]["campaign_code"], "winter_myko_2027")
         self.assertEqual(captured["timeout"], 60)
         self.assertIn("X-crm-webhook-secret", captured["headers"])
+
+
+    def test_campaign_code_survives_menu_transition(self):
+        context = SimpleNamespace(user_data={"campaign_code": "winter_myko_2027", "old_request": "discard"})
+        main.clear_request_state(context)
+        self.assertEqual(context.user_data, {"campaign_code": "winter_myko_2027"})
+
+    def test_campaign_code_is_cleared_after_cancel(self):
+        context = SimpleNamespace(user_data={"campaign_code": "winter_myko_2027", "old_request": "discard"})
+        main.clear_request_state(context, keep_campaign=False)
+        self.assertEqual(context.user_data, {})
 
     def test_confirm_handler_passes_the_current_update_id(self):
         import inspect
