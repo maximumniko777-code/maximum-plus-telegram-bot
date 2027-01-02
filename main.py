@@ -188,9 +188,16 @@ def category_from_button(text: str) -> str:
     return mapping.get(text, "Послуги / консультація")
 
 
+def clear_request_state(context: ContextTypes.DEFAULT_TYPE, keep_campaign: bool = True) -> None:
+    campaign_code = context.user_data.get("campaign_code") if keep_campaign else None
+    context.user_data.clear()
+    if campaign_code:
+        context.user_data["campaign_code"] = campaign_code
+
+
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Always restore the persistent service menu on demand."""
-    context.user_data.clear()
+    clear_request_state(context)
     message = update.effective_message
     if message is None:
         return
@@ -199,7 +206,7 @@ async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data.clear()
+    clear_request_state(context, keep_campaign=False)
     payload = context.args[0].lower() if context.args else ""
     start_routes = {
         "plumbing": (
@@ -219,6 +226,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             "Що шукаєте: електрочайник; кавоварку чи кавомашину; блендер або міксер; мультиварку; м’ясорубку; тостер; праску або парогенератор; фен; пилосос; обігрівач чи вентилятор?",
         ),
     }
+    if payload and payload not in start_routes and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", payload):
+        context.user_data["campaign_code"] = payload
     if payload in start_routes:
         category, prompt = start_routes[payload]
         context.user_data["category"] = category
@@ -232,7 +241,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def begin_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data.clear()
+    clear_request_state(context)
     text = update.message.text.strip()
     context.user_data["category"] = category_from_button(text)
     context.user_data["manager_requested"] = text == "🧑‍💼 Менеджер"
@@ -267,7 +276,7 @@ async def begin_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
 
 
 async def begin_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data.clear()
+    clear_request_state(context)
     details = update.message.text.strip()
     context.user_data["details"] = details
     context.user_data["category"] = "Інший запит — на розгляд менеджера"
@@ -402,6 +411,7 @@ async def send_to_crm(user_data: dict, user, telegram_update_id: int) -> bool:
         "telegram_username": f"@{user.username}" if user and user.username else None,
         "telegram_user_id": str(user.id) if user else None,
         "telegram_update_id": int(telegram_update_id),
+        "campaign_code": user_data.get("campaign_code"),
     }
     request = urllib.request.Request(
         f"{CRM_API_URL}/api/public/telegram-order",
@@ -636,7 +646,7 @@ async def master_job_action(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 async def manager_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data.clear()
+    clear_request_state(context)
     context.user_data["category"] = "Консультація менеджера"
     context.user_data["manager_requested"] = True
     await update.message.reply_text(
@@ -660,7 +670,7 @@ async def menu_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data.clear()
+    clear_request_state(context, keep_campaign=False)
     await update.message.reply_text(
         "Оформлення скасовано. Якщо знадобиться допомога, ми завжди раді вам!",
         reply_markup=KEYBOARD,
